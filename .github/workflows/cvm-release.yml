@@ -1,0 +1,167 @@
+name: CVM release
+
+# On a signed tag cvm-v<version> or cvm-v<version>-rc.<n>: rebuild the confidential VM image of releases/<version>/
+# twice on GitHub-hosted runners and compare it with the release (cvm-build.yml). A candidate (-rc.<n>) stops
+# there and leaves nothing in a public log. A final tag then signs the release manifest with this workflow's
+# identity (Sigstore, GitHub OIDC) and attaches it to a DRAFT release, which a maintainer reviews and publishes.
+#
+# The identity a verifier pins:
+#   issuer    https://token.actions.githubusercontent.com
+#   identity  https://github.com/x0ne-labs/x0ne-OS/.github/workflows/cvm-release.yml@refs/tags/cvm-v<version>
+# This is the only workflow of the repository that asks for id-token: write (tests/cvm-rebuild-tests.sh).
+#
+# What is signed is the manifest, not the reference: releases/<version>/reference.json keeps its bytes, its
+# signature by the x0ne archive key and its transparency log proof, and the manifest names it by SHA-256. No key
+# and no secret is read here; the archive key never reaches a runner.
+#
+# SIGNING IS OFF. The sign job runs only when all of this holds: the repository is the one of the identity above (a copy of
+# this file elsewhere, a private rehearsal included, cannot sign whatever its settings), the repository variable
+# CVM_SIGNING is "on" (set by an administrator the day signing is decided, not by a commit or a tag), the tag is
+# final, and the cvm-release environment's reviewer approves the job.
+on:
+  push:
+    tags: ["cvm-v*"]
+
+permissions: {}
+
+# Never cancel a release half-way.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: verify-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # GitHub marks a tag "verified" only if it is annotated and signed by a key registered on the tagger's
+      # account. A lightweight or unsigned tag stops here, and so does a signed tag object that carries another
+      # name or points at another commit than this checkout (scripts/cvm-verify-tag.sh).
+      - name: Tag is annotated, its signature verified by GitHub, on this name and this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: bash scripts/cvm-verify-tag.sh
+      - name: Tag names the image this commit builds and a release it holds
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! [[ $TAG =~ ^cvm-v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then echo "::error::${TAG} is neither cvm-v<version> nor cvm-v<version>-rc.<n>"; exit 1; fi
+          version=${BASH_REMATCH[1]}
+          image=$(sed -n 's/^ImageVersion=//p' cvm/mkosi.conf)
+          if [ "$image" != "$version" ]; then echo "::error::tag ${TAG} but cvm/mkosi.conf builds ${image}"; exit 1; fi
+          python3 -I scripts/cvm-release-manifest.py vars . "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: build
+    needs: verify-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/cvm-build.yml
+    with:
+      version: ${{ needs.verify-tag.outputs.version }}
+      tag: ${{ github.ref_name }}
+      # The public x0ne-Engine ref that holds the sources of this image as plain files (CVM_ENGINE_TREE).
+      engine_repository: ${{ format('{0}/x0ne-Engine', github.repository_owner) }}
+      engine_ref: ${{ format('build/cvm-source-{0}', needs.verify-tag.outputs.version) }}
+
+  sign:
+    name: sign
+    needs: [verify-tag, build]
+    # Off unless every condition holds; see the top of this file.
+    if: >-
+      format('{0}/{1}', github.server_url, github.repository) == 'https://github.com/x0ne-labs/x0ne-OS' && vars.CVM_SIGNING == 'on'
+      && github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: cvm-release
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the manifest and the attestations (Sigstore, GitHub OIDC)
+      attestations: write # store the attestations
+    env:
+      VERSION: ${{ needs.verify-tag.outputs.version }}
+      TAG: ${{ github.ref_name }}
+      # cosign v3.1.6, linux amd64, as its release's cosign_checksums.txt lists it.
+      COSIGN_URL: https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64
+      COSIGN_SHA256: 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6
+    steps:
+      # audit, not block: the hosts this job reaches (Fulcio, Rekor, the TUF repository, the release API) are to be
+      # measured on the first run, then written as a closed list with egress-policy: block.
+      - uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cvm-first
+          path: cvm-first
+      # The manifest is written again here, from the tagged checkout and the sums of the build: this job signs
+      # what it computed, not a file another job handed it.
+      - name: The rebuild is the release; manifest and subjects
+        run: |
+          set -euo pipefail
+          python3 -I scripts/cvm-release-manifest.py compare-sums . "$VERSION" cvm-first cvm-first/x0ne-infer.SHA256SUMS
+          mkdir dist
+          python3 -I scripts/cvm-release-manifest.py write . "$VERSION" --tag "$TAG" --engine-fixes-not-checked \
+            --os-repository "$GITHUB_REPOSITORY" --os-commit "$GITHUB_SHA" \
+            --engine-repository "$GITHUB_REPOSITORY_OWNER/x0ne-Engine" --engine-commit "$(cat cvm-first/engine-commit)" \
+            --out "dist/x0ne-cvm-$VERSION.release.json"
+          cp "releases/$VERSION/reference.json" "releases/$VERSION/measurements-predicted.json" "releases/$VERSION/SHA256SUMS" dist/
+          # The same manifest under the name some verifiers look for.
+          cp "dist/x0ne-cvm-$VERSION.release.json" dist/release-bundle.json
+          # Subjects: the image archive, the UKI, the package manifest, the reference and the measurements by the
+          # release's own sums, then SHA256SUMS itself.
+          { cat dist/SHA256SUMS; (cd dist && sha256sum SHA256SUMS); } > subjects.sha256
+          cat subjects.sha256
+      - name: cosign, by URL, checked by SHA-256
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/cosign" "$COSIGN_URL"
+          echo "$COSIGN_SHA256  $RUNNER_TEMP/cosign" | sha256sum -c
+          chmod 0755 "$RUNNER_TEMP/cosign"
+      # Keyless: a ten-minute certificate for this workflow at this tag, an entry in the public log.
+      # Verify with: cosign verify-blob --bundle <file>.sigstore.json --certificate-oidc-issuer
+      #   https://token.actions.githubusercontent.com --certificate-identity <the identity above> <file>
+      # The tag is read again just before anything is signed in its name: it was checked hours ago, and the approval of
+      # this job can take days.
+      - name: Sign the manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/cvm-verify-tag.sh
+          "$RUNNER_TEMP/cosign" sign-blob --yes --bundle "dist/x0ne-cvm-$VERSION.release.json.sigstore.json" "dist/x0ne-cvm-$VERSION.release.json"
+          cp "dist/x0ne-cvm-$VERSION.release.json.sigstore.json" dist/release-bundle.sigstore.json
+      # The manifest as the predicate of an in-toto attestation over the release's artefacts.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: subjects.sha256
+          predicate-type: https://x0ne.co/attestations/cvm-release/v1
+          predicate-path: dist/release-bundle.json
+      # Verify with: gh attestation verify <file> --repo <owner>/x0ne-OS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: subjects.sha256
+      # Sums, JSON and signatures only: neither the image archive nor the UKI is attached.
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf 'x0ne-cvm %s: the release manifest of the confidential VM image, signed by this workflow, and the reference it names.\nRebuild: README.md, "Rebuild a released image".\n' "$VERSION" > notes.md
+          bash scripts/cvm-verify-tag.sh
+          gh release create "$TAG" --draft --verify-tag --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md dist/*

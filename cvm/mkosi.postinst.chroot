@@ -1,0 +1,40 @@
+#!/bin/bash
+# Post-install, inside the image. No console login of any kind (getty, logind and user sessions are
+# static wants of Debian's systemd), no recovery shell, no PCR phase extends from the OS (the
+# reference is the firmware event log alone), uplink DNS without the stub.
+set -euo pipefail
+systemctl mask serial-getty@.service getty@.service console-getty.service debug-shell.service \
+  rescue.service emergency.service rescue.target emergency.target \
+  getty.target systemd-logind.service systemd-user-sessions.service \
+  systemd-pcrphase.service systemd-pcrphase-sysinit.service systemd-pcrphase-initrd.service \
+  systemd-pcrmachine.service systemd-pcrfs-root.service systemd-pcrfs@.service systemd-pcrextend.socket
+ln -sf ../run/systemd/resolve/resolv.conf /etc/resolv.conf
+# The NVIDIA modules arrive from the build tree after mkosi's depmod, whose later rerun is skipped
+# on mtimes (mkosi 25.3 run_depmod): without this, modinfo cannot resolve them for the initrd.
+for k in /usr/lib/modules/*/; do depmod --all "$(basename "$k")"; done
+# The build overlay installed dkms state and headers; the image must carry neither
+# (/usr/src itself is a base-files directory: it must be empty).
+for p in /var/lib/dkms /etc/dkms; do [ -e "$p" ] && echo "postinst: unexpected $p in image" >&2 && exit 1; done
+[ -z "$(ls -A /usr/src 2>/dev/null)" ] || { echo "postinst: /usr/src not empty: $(ls -A /usr/src | tr '\n' ' ')" >&2; exit 1; }
+# RemoveFiles=/usr/share/doc/* (cvm/mkosi.conf) runs after this script and drops every package's copyright file. The
+# NVIDIA packages' stay, one file a package; mkosi.build brings that of the modules, whose package is not installed.
+d=/usr/share/x0ne-nvidia-copyright; install -d -m 0755 "$d"; n=0
+while read -r p; do install -m 0644 "/usr/share/doc/$p/copyright" "$d/$p"; n=$((n + 1)); done \
+  < <(dpkg-query -W -f '${source:Package} ${Package}\n' | sed -n 's/^nvidia-[^ ]* //p')
+[ "$n" -gt 0 ] || { echo "postinst: no NVIDIA package found, no copyright file kept" >&2; exit 1; }
+# x0ne-infer opens these libraries by name (dlopen; DLOPEN of scripts/pkg-infer-cuda.sh, shipped as dlopen.list):
+# each must resolve in the image's loader cache, the driver's from libcuda1 and libnvidia-ml1, cuBLAS from
+# /usr/lib/x0ne-infer. A name missing here would only show when x0ne-infer first opens it.
+n=0
+while read -r l; do
+  ldconfig -p | awk -v l="$l" '$1 == l { f = 1 } END { exit !f }' || { echo "postinst: x0ne-infer opens $l, which the image does not resolve" >&2; exit 1; }
+  n=$((n + 1))
+done < /usr/share/x0ne-infer/dlopen.list
+[ "$n" -gt 0 ] || { echo "postinst: empty /usr/share/x0ne-infer/dlopen.list" >&2; exit 1; }
+# Every account of the image is made here, under the SOURCE_DATE_EPOCH mkosi gives its scripts. mkosi 25.3 runs its
+# own systemd-sysusers after this script without it, and an account left to that run (those of the sysusers.d files
+# of mkosi.extra) took the day of the build as its last password change in /etc/shadow: the root file system
+# then changed with the day (tests/cvm-tests.sh img_shadow_dates_are_the_source_date_epoch).
+: "${SOURCE_DATE_EPOCH:?postinst: SOURCE_DATE_EPOCH is not set}"
+systemd-sysusers
+exit 0

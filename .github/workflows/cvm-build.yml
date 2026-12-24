@@ -1,0 +1,195 @@
+name: CVM build
+
+# Rebuilds the confidential VM image of releases/<version>/ twice, on two GitHub-hosted runners, and compares
+# the two builds with each other and with the release: the image archive, the UKI, the package manifest, the
+# reference (byte for byte the file the x0ne archive key signed) and the predicted measurements, then writes the
+# release manifest (scripts/cvm-release-manifest.py). Called by cvm-release.yml on a tag; it signs nothing and asks
+# for no token permission beyond reading the repository. tests/cvm-rebuild-tests.sh checks this file.
+#
+# What leaves a runner is sums and JSON only: the image archive and the x0ne-infer package hold NVIDIA's binaries,
+# and an artifact of a public repository can be downloaded by any GitHub account. That is why one job builds both
+# the package and the image: nothing has to pass from a runner to another.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: The image version, a directory of releases/
+        required: true
+        type: string
+      tag:
+        description: The name the release manifest carries (a cvm-v tag, or a word for a rehearsal)
+        required: true
+        type: string
+      engine_repository:
+        description: The repository that holds x0ne-Engine's sources as tests/pins-cvm.sh pins them (CVM_ENGINE_TREE)
+        required: true
+        type: string
+      engine_ref:
+        description: The ref of those sources in that repository
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    name: build (${{ matrix.attempt }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Two independent builds; `reproducible` compares them.
+        attempt: [first, second]
+    env:
+      VERSION: ${{ inputs.version }}
+      ENGINE_REPOSITORY: ${{ inputs.engine_repository }}
+      # scripts/cvm.sh asks for 150 GB free by default, a maintainer's machine; a hosted runner has less.
+      X0NE_CVM_MIN_FREE_GB: 6
+    steps:
+      # audit, not block: the hosts this job reaches have not been measured. Not in a private repository.
+      - uses: step-security/harden-runner@e14015d583714f6e62063499dc959a02595150a1 # v2.21.1
+        if: ${{ !github.event.repository.private }}
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: os
+          persist-credentials: false
+      # x0ne-Engine's sources as plain files: the build refuses them unless their git tree id is CVM_ENGINE_TREE.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.engine_repository }}
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          persist-credentials: false
+      - name: Runner
+        run: |
+          set -euo pipefail
+          echo "OUT=$RUNNER_TEMP/out" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/public"
+          git -C engine rev-parse HEAD > "$RUNNER_TEMP/public/engine-commit"
+          { echo "cpus=$(nproc)"; free -g | sed -n 2p; uname -r; podman --version
+            podman info --format 'rootless={{.Host.Security.Rootless}} cgroups={{.Host.CgroupManager}} driver={{.Store.GraphDriverName}} root={{.Store.GraphRoot}}'
+            df -h /; } | tee "$RUNNER_TEMP/public/facts.txt"
+      # The tools a hosted runner ships and this build never calls: the CUDA build image alone is 8 GB.
+      - name: Free the runner's disk
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift
+          sudo docker image prune --all --force > /dev/null
+          df -h / | tee -a "$RUNNER_TEMP/public/facts.txt"
+      # The date and the two commits come from image.source of the release's reference, not from this checkout's
+      # history: they are what the image was built as.
+      - name: The release's date and commits
+        working-directory: os
+        run: |
+          set -euo pipefail
+          vars=$(python3 -I scripts/cvm-release-manifest.py vars . "$VERSION")
+          echo "$vars"
+          echo "RELEASE_VARS=$vars" >> "$GITHUB_ENV"
+      - name: x0ne-infer with CUDA, from the Engine sources
+        working-directory: os
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          # shellcheck disable=SC2086
+          make pkg-infer-cuda $RELEASE_VARS ENGINE_TREE="$GITHUB_WORKSPACE/engine" OUT="$OUT" LOCKDIR="$OUT/locks" SLICE= JOBS="$(nproc)"
+          cp "$OUT/cvm-debs/SHA256SUMS" "$RUNNER_TEMP/public/x0ne-infer.SHA256SUMS"
+          cp "$OUT/bin/cuda/SHA256SUMS.engine-cuda" "$RUNNER_TEMP/public/"
+          { echo "pkg_infer_cuda_seconds=$(( $(date +%s) - start ))"; df -h /; } | tee -a "$RUNNER_TEMP/public/facts.txt"
+      # The Rust build's cache and the CUDA image leave before the image build: one runner's disk holds both in turn.
+      - name: Free the Rust build
+        working-directory: os
+        run: |
+          set -euo pipefail
+          rm -rf "$OUT/cache/cuda"
+          podman rmi --force "$(sed -n 's/^CUDAIMG=//p' tests/pins.sh)" > /dev/null
+          podman images --quiet docker.io/nvidia/cuda | sort -u | xargs --no-run-if-empty podman rmi --force > /dev/null
+          df -h / | tee -a "$RUNNER_TEMP/public/facts.txt"
+      - name: The image
+        working-directory: os
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          # shellcheck disable=SC2086
+          make cvm $RELEASE_VARS OUT="$OUT" LOCKDIR="$OUT/locks" SLICE=
+          { echo "cvm_seconds=$(( $(date +%s) - start ))"; df -h /; } | tee -a "$RUNNER_TEMP/public/facts.txt"
+      - name: Sums and JSON of this attempt
+        if: always()
+        run: |
+          set -u
+          for f in SHA256SUMS reference.json measurements-predicted.json "x0ne-cvm-$VERSION.manifest.json"; do
+            cp "$OUT/cvm/$f" "$RUNNER_TEMP/public/" 2>/dev/null || echo "no $f in this attempt"
+          done
+          ls -l "$RUNNER_TEMP/public"
+      - name: The rebuild against the release
+        working-directory: os
+        run: python3 -I scripts/cvm-release-manifest.py compare . "$VERSION" "$OUT/cvm" "$OUT/cvm-debs/SHA256SUMS"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: cvm-${{ matrix.attempt }}
+          path: ${{ runner.temp }}/public/
+          if-no-files-found: error
+          retention-days: 7
+
+  reproducible:
+    name: reproducible
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: cvm-*
+      # Equal SHA-256 lists are equal bytes: the image archive, the UKI, the package manifest, the reference, the
+      # predicted measurements, the x0ne-infer package, its binary and its two libraries. facts.txt is the runner's.
+      - run: |
+          set -euo pipefail
+          diff -r --exclude=facts.txt cvm-first cvm-second
+          cat cvm-first/SHA256SUMS cvm-first/x0ne-infer.SHA256SUMS
+
+  expected:
+    name: expected
+    needs: reproducible
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ inputs.version }}
+      TAG: ${{ inputs.tag }}
+      ENGINE_REPOSITORY: ${{ inputs.engine_repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cvm-first
+          path: cvm-first
+      # In a job that built nothing and holds no artefact: the sums of the rebuild are the release's, and its
+      # reference is the signed one, byte for byte. The build job above read the artefacts themselves.
+      - name: The rebuild is the release
+        run: python3 -I scripts/cvm-release-manifest.py compare-sums . "$VERSION" cvm-first cvm-first/x0ne-infer.SHA256SUMS
+      - name: Release manifest
+        run: |
+          set -euo pipefail
+          mkdir manifest
+          # A runner holds the public sources, not the commits REQUIRED_FIXES names: the manifest says "not checked".
+          args=(--tag "$TAG" --engine-fixes-not-checked --os-repository "$GITHUB_REPOSITORY" --os-commit "$GITHUB_SHA"
+                --engine-repository "$ENGINE_REPOSITORY" --engine-commit "$(cat cvm-first/engine-commit)")
+          python3 -I scripts/cvm-release-manifest.py write . "$VERSION" "${args[@]}" --out "manifest/x0ne-cvm-$VERSION.release.json"
+          python3 -I scripts/cvm-release-manifest.py check . "$VERSION" "manifest/x0ne-cvm-$VERSION.release.json" "${args[@]}"
+          cp cvm-first/engine-commit manifest/
+          cat "manifest/x0ne-cvm-$VERSION.release.json"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-manifest
+          path: manifest/
+          if-no-files-found: error
+          retention-days: 7

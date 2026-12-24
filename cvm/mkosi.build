@@ -1,0 +1,26 @@
+#!/bin/bash
+# Build script (runs outside the chroot, build overlay mounted on $BUILDROOT). The DKMS packages
+# from BuildPackages= built the NVIDIA open modules into the overlay; only the modules go to the
+# image through $DESTDIR. Nothing else of the overlay survives.
+set -euo pipefail
+kver=$(ls "$BUILDROOT/usr/lib/modules" | head -1)
+src="$BUILDROOT/usr/lib/modules/$kver/updates/dkms"
+if ! ls "$src"/nvidia.ko* >/dev/null 2>&1; then
+  echo "mkosi.build: no module in $src after package install, running dkms autoinstall for $kver" >&2
+  mkosi-chroot dkms autoinstall -k "$kver"
+fi
+ls -l "$src"
+dst="$DESTDIR/usr/lib/modules/$kver/updates/dkms"
+mkdir -p "$dst"
+cp -a "$src"/nvidia*.ko* "$dst/"
+# Their package stays in the overlay: its copyright file goes with them, beside those mkosi.postinst.chroot keeps.
+install -D -m 0644 "$BUILDROOT/usr/share/doc/nvidia-kernel-open-dkms/copyright" \
+  "$DESTDIR/usr/share/x0ne-nvidia-copyright/nvidia-kernel-open-dkms"
+for m in "$dst"/nvidia*.ko*; do
+  mkosi-chroot modinfo -F vermagic "/usr/lib/modules/$kver/updates/dkms/$(basename "$m")" 2>/dev/null \
+    | sed "s|^|mkosi.build: $(basename "$m") vermagic |" || true
+done
+# x0ne-gpu-ready.service's helper (cvm/gpu-ready.c): libc and dlopen only, no NVML headers.
+mkdir -p "$DESTDIR/usr/lib/x0ne"
+mkosi-chroot gcc -O2 -Wall -Wextra -Werror -ffile-prefix-map="$SRCDIR"=. -o "$DESTDIR/usr/lib/x0ne/gpu-ready" "$SRCDIR/gpu-ready.c"
+mkosi-chroot strip --strip-unneeded "$DESTDIR/usr/lib/x0ne/gpu-ready"

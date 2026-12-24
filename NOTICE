@@ -1,0 +1,25 @@
+x0ne-OS
+Copyright 2025-2026 x0ne (see LICENSE)
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not
+use this work except in compliance with the License. A copy is in LICENSE.
+
+This tree is the recipe of a confidential VM image. The build takes packages
+from Debian 13 (trixie) and Debian 12 (bookworm), from the NVIDIA CUDA
+repository for Debian 13, Rust crates from crates.io, and base images from
+Docker Hub; none of them is stored here. The image removes
+/usr/share/doc from its root file system (cvm/mkosi.conf): the copyright files
+of its Debian packages are not there. It keeps that of x0ne-infer, in
+/usr/share/x0ne-infer/copyright, and those of its NVIDIA packages, in
+/usr/share/x0ne-nvidia-copyright. Its initrd keeps those of its own Debian
+packages. docs/third-party.md names NVIDIA's files and the license of each.
+
+Third-party material in this tree:
+
+GCE confidential computing root certificate: cvm/GCE-cc-tcb-root_1.der
+  Google's published https://pki.goog/cloud_integrity/GCE-cc-tcb-root_1.crt;
+  its SHA-256 is GCE_TCB_ROOT_SHA256 in tests/pins-cvm.sh.
+
+Boot measurements: tests/fixtures/cvm/
+  Event logs and TD reports recorded on x0ne's own confidential VMs on Google
+  Compute Engine, and the reference of a test image, x0ne-cvm 0.1.0.

@@ -1,0 +1,58 @@
+# The TDX quote interface (configfs-tsm) for x0ne-infer without root. Linux 6.12
+# Documentation/ABI/testing/configfs-tsm: a report is a configfs item (mkdir report/$name), "inblob"
+# is written, "outblob" read; concurrent writers are detected by "generation", or avoided by "a
+# report instance per requesting context". One instance, made here by root, owned by x0ne-infer.
+[Unit]
+Description=x0ne configfs-tsm report instance for x0ne-infer
+# Confidential VM only (systemd.unit(5)): off a TD the report would fail ENXIO (tsm_report_make_item).
+ConditionSecurity=cvm
+Requires=sys-kernel-config.mount
+Wants=modprobe@tdx_guest.service
+After=sys-kernel-config.mount modprobe@tdx_guest.service systemd-sysusers.service
+Before=x0ne-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Attribute files of a configfs item are created root:root, inblob 0200 and outblob 0444 (Linux 6.12
+# include/linux/configfs.h, fs/configfs/inode.c); configfs_setattr keeps a chown. inblob first, then
+# the directory at 0700: no other user can traverse it (systemd-tmpfiles refuses the root-owned
+# inblob under a user-owned directory: "unsafe path transition", rc 73, systemd 257.13, measured).
+ExecStart=/usr/bin/mkdir -p /sys/kernel/config/tsm/report/x0ne-infer
+ExecStart=/usr/bin/chown x0ne-infer:x0ne-infer /sys/kernel/config/tsm/report/x0ne-infer/inblob
+ExecStart=/usr/bin/chmod 0700 /sys/kernel/config/tsm/report/x0ne-infer
+ExecStart=/usr/bin/chown x0ne-infer:x0ne-infer /sys/kernel/config/tsm/report/x0ne-infer
+NoNewPrivileges=yes
+# chown of the instance and its inblob.
+CapabilityBoundingSet=CAP_CHOWN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there.
+ReadOnlyPaths=/run
+# Under ProtectKernelTunables /sys is read-only; this one directory is not ("-": absent off a TD).
+ReadWritePaths=-/sys/kernel/config/tsm/report
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# chown resolves the user through NSS (AF_UNIX: userdb, nscd).
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

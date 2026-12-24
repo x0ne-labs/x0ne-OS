@@ -1,0 +1,29 @@
+name: CI
+
+# What a hosted runner can check: no image build here (cvm-build.yml builds, on a signed tag).
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# No token permission unless a job asks for it.
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  cvm-release:
+    name: released image, manifest and workflow rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No container: bash, git, tar and python3 of the runner; podman is a fake of the suite.
+      - run: make test-cvm-rebuild

@@ -1,0 +1,14 @@
+[Unit]
+Description=x0ne egress socket, attestation calls to NVIDIA and Intel
+
+[Socket]
+# x0ne-infer (group x0ne-infer) connects here; the egress process (x0ne-infer egress, x0ne-egress.service) gets this
+# listening socket and is started on the first connection.
+ListenStream=/run/x0ne-egress.sock
+SocketUser=x0ne-egress
+SocketGroup=x0ne-infer
+SocketMode=0660
+Accept=no
+
+[Install]
+WantedBy=sockets.target

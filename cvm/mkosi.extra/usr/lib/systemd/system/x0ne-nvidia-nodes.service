@@ -1,0 +1,55 @@
+# The NVIDIA device nodes, made by NVIDIA's own tool. The package's udev rule calls nvidia-modprobe
+# without -c, which creates no node, and NVML's fallback (setuid nvidia-modprobe) cannot run under
+# x0ne-infer's NoNewPrivileges and DevicePolicy (GCE run of 2026-10-14, VMs 1 to 6: NVML error 9).
+[Unit]
+Description=x0ne NVIDIA device nodes (nvidia-modprobe)
+Wants=modprobe@nvidia.service modprobe@nvidia_uvm.service
+After=modprobe@nvidia.service modprobe@nvidia_uvm.service
+Before=nvidia-persistenced.service x0ne-gpu-ready.service x0ne-infer.service
+# No driver bound (no GPU, the test VM): nothing to create.
+ConditionPathExists=/proc/driver/nvidia/version
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# One GPU per VM (a3-highgpu-1g): /dev/nvidiactl and /dev/nvidia0 (-c 0), /dev/nvidia-uvm and
+# /dev/nvidia-uvm-tools (-u). The nodes x0ne-infer.service allows, by path.
+ExecStart=/usr/bin/nvidia-modprobe -c 0 -u
+# Sandbox (docs/hardening.md, "Service sandboxes"). Root: mknod in /dev.
+NoNewPrivileges=yes
+# mknod (CAP_MKNOD); nvidia-modprobe sets the owner it reads from the driver parameters (CAP_CHOWN).
+CapabilityBoundingSet=CAP_MKNOD CAP_CHOWN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there
+# (nvidia-modprobe makes its nodes in /dev).
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+# The device cgroup must allow mknod of the two majors; /proc/devices names them "nvidia" and
+# "nvidia-uvm" once the modules are loaded (measured on GCE 2026-10-14; "nvidia-frontend" matched nothing).
+DevicePolicy=closed
+DeviceAllow=char-nvidia m
+DeviceAllow=char-nvidia-uvm m
+ProtectKernelTunables=yes
+# Modules come from modprobe@ above; this unit loads none.
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

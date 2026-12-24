@@ -1,0 +1,19 @@
+# Confidential VM image builder and boot tester (mkosi, ukify, repart, qemu, swtpm).
+# Every Debian input comes from one snapshot.debian.org timestamp (CVM_SNAPSHOT).
+FROM docker.io/library/debian:trixie-slim@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483
+ARG CVM_SNAPSHOT=20261223T000000Z
+RUN rm -f /etc/apt/sources.list.d/debian.sources \
+ && printf '%s\n' \
+      "deb http://snapshot.debian.org/archive/debian/${CVM_SNAPSHOT} trixie main" \
+      "deb http://snapshot.debian.org/archive/debian/${CVM_SNAPSHOT} trixie-updates main" \
+      "deb http://snapshot.debian.org/archive/debian-security/${CVM_SNAPSHOT} trixie-security main" \
+      > /etc/apt/sources.list \
+ && echo "${CVM_SNAPSHOT}" > /etc/x0ne-cvm-snapshot \
+ && apt-get -o Acquire::Check-Valid-Until=false update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      mkosi systemd systemd-ukify systemd-repart systemd-boot-efi python3-pefile python3-cryptography \
+      squashfs-tools dosfstools mtools cryptsetup-bin e2fsprogs cpio zstd xz-utils kmod \
+      apt dpkg-dev reprepro debian-archive-keyring gpg gpg-agent gpgv ca-certificates curl \
+      qemu-system-x86 qemu-utils ovmf swtpm swtpm-tools tpm2-tools \
+      python3 util-linux file tar gzip \
+ && rm -rf /var/lib/apt/lists/*

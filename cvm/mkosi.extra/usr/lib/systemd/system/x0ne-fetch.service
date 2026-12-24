@@ -1,0 +1,67 @@
+[Unit]
+Description=x0ne model download before the engine starts
+# In a TD only: off one, x0ne-infer exits before it serves (no TD evidence), and nothing is downloaded.
+ConditionSecurity=cvm
+ConditionPathExists=/run/x0ne/config.json
+# The cloud config it reads, and the output chain: this account and the egress process's are the only ones it lets
+# reach public port 443.
+Requires=x0ne-cloud-config.service nftables.service
+After=x0ne-cloud-config.service nftables.service network-online.target run-x0ne-models.mount
+Wants=network-online.target
+Before=x0ne-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=x0ne-fetch
+Group=x0ne-fetch
+# The store is root's, group x0ne-infer, setgid (run-x0ne-models.mount): what this account writes there takes the group
+# x0ne-infer, and this umask leaves that group its read. The engine restricts each installed directory to 0750 and its
+# files to 0640 (owner and group).
+SupplementaryGroups=x0ne-infer
+UMask=0027
+ExecStart=/usr/bin/x0ne-infer fetch --cloud-config /run/x0ne/config.json --model-store /run/x0ne/models
+# A failed download (a CDN error, DNS) is tried again. Final exits (Engine x0ne-infer fetch): 2 the command line, 95
+# the cloud config refused.
+Restart=on-failure
+# A transient failure is retried without failing the start job, so x0ne-infer waits for the retried success.
+RestartMode=direct
+RestartSec=10s
+RestartPreventExitStatus=2 95
+# Sandbox (docs/hardening.md, "Service sandboxes"): x0ne-infer's, without its devices, its quote, or port 443: no
+# capability at all, no bound port, and neither the egress socket nor D-Bus.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): the model store is the one
+# path it writes there.
+ReadOnlyPaths=/run
+ReadWritePaths=/run/x0ne/models
+ProtectHome=yes
+PrivateTmp=yes
+# No device: a /dev of API pseudo devices only.
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SocketBindDeny=any
+InaccessiblePaths=-/run/x0ne-egress.sock -/run/dbus
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# x0ne-infer's filter, memfd_secret included: the same binary.
+SystemCallFilter=@system-service memfd_secret
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

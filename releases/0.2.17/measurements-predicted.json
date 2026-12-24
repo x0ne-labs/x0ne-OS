@@ -1,0 +1,13 @@
+{
+  "algorithm": "sha384",
+  "format": 1,
+  "image": {
+    "name": "x0ne-cvm 0.2.17 (predicted from x0ne-cvm 0.1.0 log, not measured)"
+  },
+  "registers": {
+    "rtmr1": "2bbe02a8d27ef7ebed3ef82ece1e155dc632bffae1851aea6d5585ae93f1bfb668c34136a88cc79cf96222aa8459be4d",
+    "rtmr2": "d1360fe4242cf703361a90155686d40fb459e570715f81c2cac93030bf0674e77d9f5d66c17aea4ced08600f75386200"
+  },
+  "signature": null,
+  "version": "0.2.0-beta.9"
+}

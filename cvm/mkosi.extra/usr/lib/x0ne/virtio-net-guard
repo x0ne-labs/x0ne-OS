@@ -1,0 +1,48 @@
+#!/bin/sh
+# The install command of virtio_net and of its two dependencies, net_failover and failover
+# (usr/lib/modprobe.d/x0ne-virtio-net.conf): udev's kmod builtin and modprobe run it instead of loading the module
+# (libkmod, no run_install callback: system()). libkmod inserts a module's dependencies before it runs the module's
+# own install command (kmod 34.2, modprobe -n -v virtio_net, tests/cvm-tests.sh), so each of the three has this guard,
+# with its own name as the one argument. The qemu boots of make test-cvm need the driver; a TD on GCE has no virtio
+# device (gVNIC), so a virtio-net card there is one the host chose to present.
+# Loads the module only when two reads both say "not a confidential VM":
+#  - systemd-detect-virt --cvm prints none and exits 1, its answer for no confidential VM (systemd v257,
+#    src/detect-virt/detect-virt.c: a CVM exits 0, an error prints nothing); on Intel it reads the hypervisor bit,
+#    then CPUID leaf 0x21, answered by the TDX module, not by the host;
+#  - the kernel's flags have no tdx_guest (the same leaf, read by the kernel at early boot, before any device).
+# Anything else refuses: tdx, sev, sev-es, sev-snp, none with another exit status, a detection error, no output, no
+# CPU flags read, a module name not among the three. No option reaches it: the install lines carry no
+# $CMDLINE_OPTS, so no text of the kernel command line reaches the shell libkmod runs; modprobe --ignore-install
+# reads the module's options itself.
+# "--decide" loads nothing and prints both readings and the verdict (x0ne-boot-report, tests/cvm-tests.sh):
+#   detect=<answer>/<exit status> flag=<present|absent|unread> verdict=<load|refuse>
+# kernel.modules_disabled=1 closes every load after boot (x0ne-cvm-modules-lock.service).
+v=$(/usr/bin/systemd-detect-virt --cvm 2>/dev/null); r=$?
+f=$(/usr/bin/grep -m1 '^flags' /proc/cpuinfo 2>/dev/null)
+case " $f " in
+  "  ") c=unread ;;
+  *" tdx_guest "*) c=present ;;
+  *) c=absent ;;
+esac
+if [ "$v" = none ] && [ "$r" = 1 ] && [ "$c" = absent ]; then d=load; else d=refuse; fi
+# The answer as printed: one word of lower-case letters, digits and dashes, else "other"; nothing is "error".
+case $v in
+  '') a=error ;;
+  *[!a-z0-9-]*) a=other ;;
+  *) a=$v ;;
+esac
+if [ "${1:-}" = --decide ]; then
+  echo "detect=$a/$r flag=$c verdict=$d"
+  exit 0
+fi
+case ${1:-} in
+  virtio_net|net_failover|failover) m=$1 ;;
+  *) m=unknown; d=refuse ;;
+esac
+if [ "$d" = load ]; then
+  { echo "<5>x0ne: $m allowed, not a confidential VM" > /dev/kmsg; } 2>/dev/null
+  exec /usr/sbin/modprobe --ignore-install "$m"
+fi
+{ echo "<4>x0ne: $m refused (detect=$a/$r flag=$c)" > /dev/kmsg; } 2>/dev/null
+echo "x0ne: $m refused" >&2
+exit 1

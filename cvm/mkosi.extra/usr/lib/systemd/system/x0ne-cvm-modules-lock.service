@@ -1,0 +1,63 @@
+# No kernel module load once boot loaded the TD's own: kernel.modules_disabled=1 is one way, no load nor
+# unload until reboot, so no new driver can be loaded for a device the host plugs later (a loaded or built-in one
+# still probes it), and no request_module() succeeds.
+# The root keeps only the modules of cvm/mkosi.conf (KernelModulesInclude=); this lock covers the time after boot.
+[Unit]
+Description=x0ne CVM: lock kernel module loading before x0ne-infer (kernel.modules_disabled)
+# What loads a kept module is done by then: the NVIDIA modules (modprobe@, x0ne-nvidia-nodes) and the GPU ready state
+# (nvidia-persistenced, x0ne-gpu-ready), tdx_guest (x0ne-tsm-report), the firewall's nf_tables modules (nftables), and
+# the network driver (x0ne-cloud-config reached the metadata server over it). Each of these may be skipped or fail
+# (qemu: no TD, no GPU): the lock still comes after it, and x0ne-infer still requires the lock.
+After=modprobe@nvidia.service modprobe@nvidia_uvm.service x0ne-nvidia-nodes.service nvidia-persistenced.service
+After=x0ne-gpu-ready.service x0ne-tsm-report.service x0ne-ccel.service nftables.service systemd-modules-load.service
+After=x0ne-cloud-config.service network-online.target
+Before=x0ne-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The kernel crypto algorithms the NVIDIA open module asks for by name each time it encrypts or signs (libspdm_aead.c
+# gcm(aes), libspdm_ecc.c ecdh; ecdsa and the SHA-2 family are built in): loaded now, a later lookup finds them
+# registered and asks for no module. Required first; then the CPU-accelerated ones, which a CPU without the
+# instructions refuses (the generic code then serves).
+ExecStart=/usr/sbin/modprobe -a gcm ghash_generic ecdh_generic
+ExecStart=-/usr/sbin/modprobe -a aesni_intel ghash_clmulni_intel sha256_ssse3 sha512_ssse3
+ExecStart=/usr/bin/sh -c 'echo 1 > /proc/sys/kernel/modules_disabled'
+ExecStart=/usr/bin/grep -qx 1 /proc/sys/kernel/modules_disabled
+# Sandbox (docs/hardening.md, "Service sandboxes"), as the server's x0ne-modules-lock. Root with CAP_SYS_MODULE:
+# modprobe loads the preload, and writing modules_disabled needs it too.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_SYS_MODULE
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there.
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+# The lock is the write of kernel.modules_disabled: that one file stays writable.
+ProtectKernelTunables=yes
+ReadWritePaths=/proc/sys/kernel/modules_disabled
+# ProtectKernelModules=yes removes CAP_SYS_MODULE and /usr/lib/modules: modprobe needs both.
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=none
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# @module: finit_module for modprobe. @privileged contains @module: the deny line first, then the allow line.
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallFilter=@module
+SystemCallFilter=~delete_module
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

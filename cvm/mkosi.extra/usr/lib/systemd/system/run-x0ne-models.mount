@@ -1,0 +1,18 @@
+# The model store: a tmpfs, half of the memory, the models never touch the disk. A mount unit:
+# a mount made inside a sandboxed service (x0ne-cloud-config) stays in that service's namespace.
+[Unit]
+Description=x0ne model store (tmpfs)
+DefaultDependencies=no
+Conflicts=umount.target
+Before=umount.target local-fs.target
+
+[Mount]
+What=tmpfs
+Where=/run/x0ne/models
+Type=tmpfs
+# Setgid: what is written into the store takes its group, x0ne-infer, which x0ne-cloud-config gives it (a chgrp keeps
+# a directory's setgid bit). The bit is set here: that unit's sandbox refuses a setgid chmod (RestrictSUIDSGID=yes).
+Options=size=50%,mode=2770,nosuid,nodev
+
+[Install]
+WantedBy=local-fs.target

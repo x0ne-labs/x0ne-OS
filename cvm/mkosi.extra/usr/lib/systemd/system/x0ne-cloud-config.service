@@ -1,0 +1,47 @@
+[Unit]
+Description=x0ne cloud config (metadata attribute x0ne-config, I1)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/run/x0ne/models
+Before=x0ne-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/x0ne/cloud-config
+# Sandbox (docs/hardening.md, "Service sandboxes"). Root: /run/x0ne is root's, group x0ne-infer; /run/x0ne-egress
+# root's, group x0ne-egress.
+NoNewPrivileges=yes
+# chgrp x0ne-infer of the config and the model store, chgrp x0ne-egress of the NRAS key (CAP_CHOWN).
+CapabilityBoundingSet=CAP_CHOWN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable), but for two directories:
+# the config and the model store mount point (run-x0ne-models.mount); the NRAS key and its argument file for the
+# egress process (/run/x0ne-egress, made at boot by tmpfiles.d/x0ne-egress.conf).
+ReadOnlyPaths=/run
+ReadWritePaths=/run/x0ne /run/x0ne-egress
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# curl to the metadata server, an IPv4 literal.
+RestrictAddressFamilies=AF_INET
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# chgrp is @chown, in @privileged: the group stays.
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

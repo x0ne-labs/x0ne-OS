@@ -1,0 +1,6 @@
+{
+ "date": "2026-12-23",
+ "machine_type": "a3-highgpu-1g",
+ "mrtd": "8fd75eca6224a7adfb22d3c65d41cd0e8ba0e5d9a67d97f084fafa9aa2c1eff61829137cfd58e7e3cdaa7602c58912c5",
+ "reference_sha256": "e45201a9768cf39c77a154d5e97c1ebd35c4b88de80824c19807699231e40814"
+}

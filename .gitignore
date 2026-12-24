@@ -1,0 +1,10 @@
+# Build outputs and the throwaway TEST key: never committed.
+/build/
+/out/
+/.test-key/
+*.gpg
+*.asc
+# The public half of the x0ne archive key, which tests/cvm-rebuild-tests.sh reads.
+!/tests/fixtures/archive-key/x0ne-archive-keyring.gpg
+# Last coverage measure (make coverage); the committed reference is coverage/baseline.json.
+/coverage/last.json

@@ -1,0 +1,6 @@
+FROM docker.io/library/debian:trixie-slim@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      equivs debhelper reprepro gnupg ca-certificates xz-utils librsvg2-bin \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

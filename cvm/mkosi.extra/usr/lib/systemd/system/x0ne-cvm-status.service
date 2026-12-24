@@ -1,0 +1,49 @@
+[Unit]
+Description=x0ne CVM status on the serial console (public facts only)
+# Its lines never fall inside the report's event log block (tests/cvm-tests.sh decodes it). Nothing orders it after
+# the model download: while that is retried, the blocks say so.
+After=x0ne-boot-report.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/x0ne/boot-report status
+StandardOutput=tty
+TTYPath=/dev/console
+StandardError=journal
+# The hash of the last block printed: a block only when something changed.
+RuntimeDirectory=x0ne-cvm-status
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+# Sandbox (docs/hardening.md, "Service sandboxes"). Root: unit states over D-Bus, /proc, the
+# output chain's counter, never the journal; /dev/console allowed (PrivateDevices=yes would hide it).
+NoNewPrivileges=yes
+# nft list chain (CAP_NET_ADMIN).
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): its runtime directory above
+# is the one path it writes there.
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/console rw
+# The host's network namespace, not PrivateNetwork=: it reads the TCP listeners and the nft chains there. No IP packet.
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# D-Bus (AF_UNIX); nft (AF_NETLINK).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077

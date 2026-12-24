@@ -1,0 +1,103 @@
+# x0ne-infer opens no network connection of its own: the output chain refuses any connection it opens
+# (nftables.service), the model is downloaded before it starts (x0ne-fetch.service), and its attestation calls go
+# through the egress process's socket (x0ne-egress.socket). It requires the first two and starts only while the socket
+# listens. It sees neither the resolver's files nor the system bus, so the resolver is not a DNS relay for it, and it
+# binds port 443 only. /run, its model store included, is read-only.
+[Unit]
+Description=x0ne confidential inference server (I5)
+Requires=x0ne-cloud-config.service
+# No kernel module load past this point (x0ne-cvm-modules-lock.service): without the lock, no server.
+Requires=x0ne-cvm-modules-lock.service
+After=x0ne-cvm-modules-lock.service
+# Quote (configfs-tsm), event log, device nodes and CC ready state, each its own root oneshot;
+# skipped off a TD or without a GPU (Condition*), so this unit only wants them.
+After=x0ne-cloud-config.service network-online.target nvidia-persistenced.service x0ne-tsm-report.service x0ne-ccel.service x0ne-nvidia-nodes.service x0ne-gpu-ready.service
+Wants=network-online.target x0ne-tsm-report.service x0ne-ccel.service x0ne-nvidia-nodes.service x0ne-gpu-ready.service
+# The output chain and the model download: without either, no server. A download skipped off a TD (its conditions) is
+# no failure. The egress socket: this unit starts only while it listens (Requisite=), and no start or restart of this
+# unit starts it; sockets.target does, at boot (the image's preset). A socket that failed (its egress process failed at
+# five starts within 10 s) stays failed until a new boot: the next restart of this unit fails on it, where Requires=
+# started the socket again and the egress process five more times, every 10 s. The status block shows the socket.
+Requires=nftables.service x0ne-fetch.service
+Requisite=x0ne-egress.socket
+After=nftables.service x0ne-egress.socket x0ne-fetch.service
+ConditionPathExists=/run/x0ne/config.json
+
+[Service]
+Type=simple
+User=x0ne-infer
+Group=x0ne-infer
+ExecStart=/usr/bin/x0ne-infer --cloud-config /run/x0ne/config.json --tls-listen 0.0.0.0:443 --device cuda --attest cpu+gpu --model-store /run/x0ne/models --egress-socket /run/x0ne-egress.sock
+Restart=on-failure
+RestartSec=10s
+# Exits a restart replays unchanged (Engine x0ne-infer main.rs, 2026-11-04): 2 command line, 64 no TD evidence, 65 rejected
+# verdict, 66 build's verdict, 68 not confidential, 80 build, 81 82 command line, 90 the CPU asked to serve, 95 cloud config,
+# 103 NRAS refused the key, 107 the egress socket accepts no connection (its socket unit failed): x0ne-infer stops there,
+# and the status block shows it. Not 101: a panic exits 101 too. Not 67, stale evidence: a restart collects fresh
+# evidence.
+# And the model's verdicts: the store is read-only here, filled once by x0ne-fetch (RemainAfterExit=yes, which no
+# restart of this unit runs again), so a restart reads the same bytes: 96 not there as pinned, 71 unreadable, 72 index
+# and shards disagree (Engine registry/mod.rs), 77 not the pinned bytes. 72's other source, a model load or warm-up
+# that fails on the GPU after the key release (Engine cloud_serve.rs), ends no process: x0ne-infer stays up and its
+# ready endpoint answers state failed, code 72, so no restart follows it either way.
+RestartPreventExitStatus=2 64 65 66 68 71 72 77 80 81 82 90 95 96 103 107
+# Its home is /nonexistent: no JIT cache (x0ne Core's kernels are cubins, the driver compiles nothing).
+Environment=CUDA_CACHE_DISABLE=1
+# Sandbox (docs/hardening.md, "Service sandboxes"). Its own user; port 443 is the one capability.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+# ProtectSystem=strict leaves /run and what is mounted under it writable when the API file systems are mounted, as
+# ProtectKernelTunables= and the like do (systemd since 248, upstream pull request 44736): /run is named read-only, and
+# x0ne-infer writes nothing there (connecting to the egress socket is no write). The model store is named too:
+# x0ne-fetch.service writes it, x0ne-infer only reads it.
+ReadOnlyPaths=/run
+ReadOnlyPaths=/run/x0ne/models
+# Its configfs-tsm report instance (x0ne-tsm-report.service): inblob is written. "-": absent off a TD.
+ReadWritePaths=-/sys/kernel/config/tsm/report/x0ne-infer
+ProtectHome=yes
+PrivateTmp=yes
+# The nodes x0ne-nvidia-nodes.service creates, by path: resolved when the unit starts, so after it.
+# The quote goes through configfs, not /dev/tdx_guest.
+DevicePolicy=closed
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia0 rw
+DeviceAllow=/dev/nvidia-uvm rw
+DeviceAllow=/dev/nvidia-uvm-tools rw
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# TLS clients (AF_INET, AF_INET6); the nvidia-persistenced socket and the egress socket (AF_UNIX).
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Port 443 its one bind. Neither the resolver's files nor the system bus, where the resolver also answers.
+SocketBindAllow=tcp:443
+SocketBindDeny=any
+InaccessiblePaths=-/run/systemd/resolve -/run/dbus
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Measured with candle's CUDA path (RTX 5090 and H100, 2026-10-14), and with x0ne Core's: its bench of 2026-11-03
+# generated 64 tokens and exited 0 under this unit's [Service] sandbox, on an a3-highgpu-1g with confidential
+# computing off (x0ne-Engine docs/hardware-runs.md, run of 2026-11-04). A writable and executable map is refused.
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# memfd_secret: x0ne-infer keeps its TLS and session keys in secretmem; not in @system-service
+# (systemd 257): refused, it was killed (SIGSYS, qemu test-cvm 2026-10-14) before any fallback.
+# Measured off a TD on the CPU path up to exit 64 (test-cvm, no GPU).
+SystemCallFilter=@system-service memfd_secret
+SystemCallFilter=~@privileged @resources
+# libcuda calls mbind on one init path (static analysis, 595.91.07; as many mbind loads in
+# 595.112.13, objdump 2026-12-22), never traced in CC mode: a refused call fails with EPERM, not
+# SIGSYS. A refused hardening call still exits (main.rs, 73).
+SystemCallErrorNumber=EPERM
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

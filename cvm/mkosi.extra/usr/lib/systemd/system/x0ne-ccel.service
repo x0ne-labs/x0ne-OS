@@ -1,0 +1,52 @@
+# The TDX CC event log for x0ne-infer without root. Linux 6.12 drivers/acpi/sysfs.c makes the CCEL
+# file 0400 root: x0ne-infer exited 64 on EACCES reading it (GCE TD, 2026-10-17).
+[Unit]
+Description=x0ne CC event log readable by x0ne-infer
+# A TD's firmware table; tests/boot-cvm.sh gives qemu a stand-in one.
+ConditionPathExists=/sys/firmware/acpi/tables/data/CCEL
+After=systemd-sysusers.service
+Before=x0ne-infer.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Group x0ne-infer, read only: the log is public evidence. kernfs keeps both until reboot
+# (fs/kernfs/inode.c __kernfs_setattr); test-cvm reads 0440 root:x0ne-infer back under qemu.
+ExecStart=/usr/bin/chgrp x0ne-infer /sys/firmware/acpi/tables/data/CCEL
+ExecStart=/usr/bin/chmod 0440 /sys/firmware/acpi/tables/data/CCEL
+# Sandbox (docs/hardening.md, "Service sandboxes"). Root: chgrp to a group root is not in (CAP_CHOWN).
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there.
+ReadOnlyPaths=/run
+# Under ProtectKernelTunables /sys is read-only; this one directory is not.
+ReadWritePaths=-/sys/firmware/acpi/tables/data
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# chgrp resolves the group through NSS (AF_UNIX: userdb, nscd).
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# After the deny line, or that line removes it again (x0ne-gpu-ready, RTX 5090, 2026-10-17).
+SystemCallFilter=@chown
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

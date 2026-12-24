@@ -1,0 +1,63 @@
+#!/bin/bash
+# Reads the instance attribute x0ne-config (I1, no secret by design) from the GCE metadata server
+# and writes its bytes unchanged to /run/x0ne/config.json. The model store (run-x0ne-models.mount,
+# setgid) is given to the x0ne-infer group here: what is written into it takes that group. The
+# attribute x0ne-nras-key, when set, is an NVIDIA API key for NRAS: checked as x0ne-infer checks it,
+# written to /run/x0ne-egress/nras-key (tmpfs, 0640 root:x0ne-egress) and never printed;
+# nras-args.env beside it gives the egress process (x0ne-infer egress) --nras-key-file. The x0ne-infer
+# server itself, which parses its clients' requests, gets neither the key nor its path.
+# cloud-config.state: one fixed word of a closed list for the console's status block (boot-report), on every
+# exit but an unexpected one; never a value read, its size or its hash.
+set -euo pipefail
+umask 077
+md='http://169.254.169.254/computeMetadata/v1/instance/attributes'
+grp=root; getent group x0ne-infer >/dev/null && grp=x0ne-infer
+egrp=root; getent group x0ne-egress >/dev/null && egrp=x0ne-egress
+install -d -m 0750 -o root -g "$grp" /run/x0ne
+# /run/x0ne-egress, 0750 root:x0ne-egress, is made at boot (tmpfiles.d/x0ne-egress.conf).
+tmp=$(mktemp /run/x0ne/.config.XXXXXX); raw=$(mktemp /run/x0ne-egress/.nras.XXXXXX); tok=$(mktemp /run/x0ne-egress/.nras.XXXXXX)
+trap 'rm -f "$tmp" "$raw" "$tok" /run/x0ne-egress/.nras-args.env /run/x0ne/.state' EXIT
+# No key of an earlier run outlives this one, whatever its exit: at its old place nor at its own.
+rm -f /run/x0ne/nras-key /run/x0ne/nras-args.env /run/x0ne-egress/nras-key /run/x0ne-egress/nras-args.env
+rm -f /run/x0ne/cloud-config.state
+state() { printf '%s\n' "$1" > /run/x0ne/.state; mv -f /run/x0ne/.state /run/x0ne/cloud-config.state; }
+ok=""
+for _ in $(seq 1 30); do
+  if curl -fsS --max-time 10 -H 'Metadata-Flavor: Google' -o "$tmp" "$md/x0ne-config"; then ok=1; break; fi
+  sleep 2
+done
+[ -n "$ok" ] || { state config_unavailable; echo "x0ne-cloud-config: metadata attribute x0ne-config unavailable" >&2; exit 1; }
+chmod 0640 "$tmp"; chgrp "$grp" "$tmp"; mv -f "$tmp" /run/x0ne/config.json
+# A mount made here would stay in this service's mount namespace: it is run-x0ne-models.mount.
+mountpoint -q /run/x0ne/models || { state models_unmounted; echo "x0ne-cloud-config: /run/x0ne/models not mounted (run-x0ne-models.mount)" >&2; exit 1; }
+# 2770 from its mount: a chgrp keeps a directory's setgid bit. No chmod here: with that bit kept, it would be a setgid
+# chmod, which this unit's sandbox refuses (RestrictSUIDSGID=yes, EPERM).
+chgrp "$grp" /run/x0ne/models
+echo "x0ne-cloud-config: $(stat -c %s /run/x0ne/config.json) bytes, sha256 $(sha256sum /run/x0ne/config.json | cut -c1-64)"
+
+# The NRAS key. Its bytes never reach a variable, an argument or a line printed: files only.
+refuse() { state nras_key_refused; echo "x0ne-cloud-config: metadata attribute x0ne-nras-key refused ($1), not written, not printed" >&2; exit 1; }
+code=""
+for i in $(seq 1 10); do
+  rc=0; code=$(curl -sS --max-time 10 --max-filesize 4096 -H 'Metadata-Flavor: Google' -o "$raw" -w '%{http_code}' "$md/x0ne-nras-key") || rc=$?
+  [ "$rc" = 63 ] && refuse "larger than 4096 bytes"
+  if [ "$rc" = 0 ] && [ "$code" = 404 ]; then state ok; echo "x0ne-cloud-config: no x0ne-nras-key, NRAS is called without a key"; exit 0; fi
+  [ "$rc" = 0 ] && [ "$code" = 200 ] && break
+  [ "$i" = 10 ] && { state nras_key_unavailable; echo "x0ne-cloud-config: metadata attribute x0ne-nras-key unavailable (curl $rc, HTTP $code)" >&2; exit 1; }
+  sleep 2
+done
+[ "$(stat -c %s "$raw")" -le 4096 ] || refuse "larger than 4096 bytes"
+# x0ne-infer's rule (Engine nras_http.rs, NrasKey::parse, 16 bytes at least since 2026-10-30): one final LF or
+# CRLF dropped, then 16 to 1024 bytes 0x21-0x7e. The egress process reads the file again and exits 101 on a
+# refusal: this check fails earlier, unprinted.
+case $(tail -c 2 "$raw" | od -An -tx1 | tr -d ' \n') in *0d0a) n=2 ;; *0a) n=1 ;; *) n=0 ;; esac
+head -c "-$n" "$raw" > "$tok"
+s=$(stat -c %s "$tok")
+{ [ "$s" -ge 16 ] && [ "$s" -le 1024 ] && [ "$(wc -l < "$tok")" = 0 ] && LC_ALL=C grep -qaxE '[!-~]+' "$tok"; } \
+  || refuse "not one token of visible ASCII, 16 to 1024 bytes, one final newline at most"
+chgrp "$egrp" "$tok"; chmod 0640 "$tok"; mv -f "$tok" /run/x0ne-egress/nras-key
+# Read by systemd for the egress process's unit (EnvironmentFile=): the path, never the key. 0600 root (umask).
+printf 'X0NE_NRAS_ARGS="--nras-key-file /run/x0ne-egress/nras-key"\n' > /run/x0ne-egress/.nras-args.env
+mv -f /run/x0ne-egress/.nras-args.env /run/x0ne-egress/nras-args.env
+state ok
+echo "x0ne-cloud-config: x0ne-nras-key written to /run/x0ne-egress/nras-key, not printed"

@@ -1,0 +1,22 @@
+#!/bin/bash
+# x0ne-os-podman-root-wrapper
+# podman for the builds and suites of this repository, on a storage of their own. The Makefile puts this
+# directory first on PATH when X0NE_PODMAN_ROOT is set, so every podman call of a recipe, a script or a suite comes
+# here; this script hands it to the real podman of PATH with
+#   --root $X0NE_PODMAN_ROOT --runroot $X0NE_PODMAN_RUNROOT (default /run/user/<uid>/x0ne-os-podman)
+# before its arguments. Without X0NE_PODMAN_ROOT, or when the call already starts with --root, the arguments go
+# through unchanged. Nothing else of podman's configuration is touched.
+# The real podman is the first one of PATH that is not a copy of this script: a clone built from this checkout
+# has its own copy on PATH before this one, and two copies that only skipped themselves handed the call to each
+# other without end. A copy is known by the marker of line 2.
+set -u
+next=
+IFS=: read -ra dirs <<< "${PATH:-}"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ -f "$d/podman" ] && [ -x "$d/podman" ] || continue
+  [ "$(sed -n '2{p;q}' "$d/podman" 2>/dev/null | tr -d '\0')" = "# x0ne-os-podman-root-wrapper" ] && continue
+  next=$d/podman; break
+done
+[ -n "$next" ] || { echo "podman-root: no podman on PATH besides this wrapper" >&2; exit 127; }
+if [ -z "${X0NE_PODMAN_ROOT:-}" ] || [ "${1:-}" = --root ]; then exec "$next" "$@"; fi
+exec "$next" --root "$X0NE_PODMAN_ROOT" --runroot "${X0NE_PODMAN_RUNROOT:-/run/user/$(id -u)/x0ne-os-podman}" "$@"

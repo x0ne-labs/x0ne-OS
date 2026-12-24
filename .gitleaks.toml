@@ -1,0 +1,22 @@
+# Read by tests/public.sh (tree, and history of every branch): the default rules plus two allowlist entries, each one
+# value of one rule in one file.
+# scripts/measured-keys.sh prints the TEST OVMF variable store file name after a "measured-keys" label, which
+# generic-api-key reads as a key (2026-10-17). Allowed: that file, that rule, that value only.
+# tests/cvm-tests.sh writes a TEST drop-in whose ImportCredential= names the probe script it imports, which
+# generic-api-key reads as a credential. Allowed: that file, that rule, that value only.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "OVMF variable store file name printed by scripts/measured-keys.sh"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)scripts/measured-keys\.sh$''']
+regexes = ['''^OVMF_VARS_4M\.x0ne-test\.fd$''']
+
+[[allowlists]]
+description = "systemd credential name (ImportCredential=) of the TEST probe script in tests/cvm-tests.sh"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)tests/cvm-tests\.sh$''']
+regexes = ['''^x0ne-test-infer-probe\.sh$''']

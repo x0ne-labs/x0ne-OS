@@ -1,0 +1,160 @@
+#!/bin/bash
+# Public boot facts on the console: tests/cvm-tests.sh parses them, GCE keeps them in the serial
+# log. The TCG event log is public by construction; the config has no secret (I1).
+# "boot-report status" (x0ne-cvm-status.timer): a short block, printed only when it changed.
+set -u
+R() { printf 'x0ne-cvm-report: %s\n' "$*"; }
+# No journal line on the console (2026-10-27): its reader may carry the requests, and an Engine panic line timed
+# by the status block tied one to an event. systemd's fields only; x0ne-infer's exit code is its closed list of
+# reasons. tests/cvm-report-tests.sh.
+unit_facts() { systemctl show -p "$2" "$1" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+listen_tcp() { awk 'NR>1 && $4=="0A" {split($2,a,":"); print a[1]":"a[2]}' /proc/net/tcp /proc/net/tcp6 2>/dev/null | tr '\n' ' '; }
+failed_units() { systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}'; }
+# The output chain's counter of x0ne-infer's refused packets (nftables.conf, comment "infer_refused"): empty without the
+# rule or the chain, or when nft could not list it (without CAP_NET_ADMIN, say).
+egress_refused() {
+  nft list chain inet filter output 2>/dev/null \
+    | sed -n 's/.* counter packets \([0-9]*\) bytes [0-9]* reject.*comment "infer_refused".*/\1/p' | head -1
+}
+# x0ne-cloud-config's word (cloud-config.state), checked against its closed list: the file's content is never
+# printed. Without the file: "failed" once the unit failed (an unexpected exit), "pending" before it ends.
+cloud_config_state() {
+  local w; w=$(head -c 64 /run/x0ne/cloud-config.state 2>/dev/null | head -1)
+  case $w in ok|config_unavailable|models_unmounted|nras_key_refused|nras_key_unavailable) echo "$w" ;;
+    '') [ "$(systemctl show -p ActiveState --value x0ne-cloud-config.service 2>/dev/null)" = failed ] && echo failed || echo pending ;;
+    *) echo unknown ;;
+  esac
+}
+# The virtio devices the host presented, each "<name>=<virtio device id>:<driver bound, or none>", the drivers registered
+# on the virtio bus, and whether the virtiofs file system type exists. In a TD all three should be empty or absent: the
+# console and virtiofs initcalls are on the command line's initcall_blacklist, the other virtio drivers are modules left
+# out, and virtio_net's install command refuses (tests/cvm-tests.sh boots a virtio console and plugs another).
+virtio_facts() {
+  local d l b="" n=0
+  for d in /sys/bus/virtio/devices/*; do
+    [ -e "$d" ] || continue
+    n=$((n + 1)); l=$(readlink "$d/driver" 2>/dev/null); l=${l##*/}
+    b+="${d##*/}=$(cat "$d/device" 2>/dev/null):${l:-none},"
+  done
+  printf 'virtio_devices:%s virtio_bound:%s virtio_drivers:%s virtiofs_fs:%s\n' "$n" "${b%,}" \
+    "$(ls /sys/bus/virtio/drivers 2>/dev/null | LC_ALL=C sort | tr '\n' ',' | sed 's/,$//')" \
+    "$(grep -qw virtiofs /proc/filesystems 2>/dev/null && echo registered || echo absent)"
+}
+seccomp() { # <unit>: the action on a refused call, and probe calls allowed or denied as systemd resolved the filter
+  local f n s a="" d="" inv=0
+  f=" $(systemctl show -p SystemCallFilter --value "$1.service") "
+  n=$(systemctl show -p SystemCallErrorNumber --value "$1.service")
+  case "$n" in 1|EPERM) n="EPERM" ;; ''|kill) n="kill" ;; *[!0-9]*) ;; *) [ "$n" -gt 4095 ] && n="kill" ;; esac
+  case "$f" in " ~"*) inv=1 ;; esac
+  for s in chown fchownat mknodat memfd_secret mbind set_mempolicy move_pages sched_setaffinity setuid; do
+    if [[ $f == *" $s "* || $f == *" ~$s "* || $f == *" $s:"* ]]; then
+      if [ $inv = 0 ]; then a+="$s,"; else d+="$s,"; fi
+    elif [ $inv = 0 ]; then d+="$s,"; else a+="$s,"; fi
+  done
+  R "seccomp_$1=errno:$n allow:${a%,} deny:${d%,}"
+}
+status() {
+  local d=${RUNTIME_DIRECTORY:-/run/x0ne-cvm-status} b h u load lt n
+  # Model pull and memory: start-up diagnostic, and they move with the load. Read before the listeners, so a
+  # value read while x0ne-infer listened is never printed: the first TCP listener (the image has no other)
+  # drops them until reboot. A block then follows only a state change.
+  load="models_gib=$(df -BG --output=used /run/x0ne/models 2>/dev/null | tail -1 | tr -d ' G') mem_available_gib=$(awk '/MemAvailable/{print int($2/1048576)}' /proc/meminfo)"
+  lt=$(listen_tcp)
+  [ -n "$lt" ] && : > "$d/served"
+  [ -e "$d/served" ] && load=""
+  b=$(
+    echo "infer=$(unit_facts x0ne-infer.service ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts)"
+    # The model download, which x0ne-infer waits for: while it retries, its restarts and last exit code.
+    echo "fetch=$(unit_facts x0ne-fetch.service ActiveState,SubState,Result,ExecMainCode,ExecMainStatus,NRestarts)"
+    # The egress socket, through which x0ne-infer's attestation calls go: x0ne-infer starts only while it listens
+    # (Requisite=), and nothing starts it again once it failed, before a new boot. The Engine's up ends its wait on it.
+    echo "egress_socket=$(unit_facts x0ne-egress.socket ActiveState,SubState,Result)"
+    for u in x0ne-ccel x0ne-tsm-report x0ne-nvidia-nodes x0ne-gpu-ready nvidia-persistenced; do
+      echo "unit_$u=$(systemctl show -p ActiveState,Result,ExecMainStatus "$u.service" | tr '\n' ' ' | sed 's/ $//')"
+    done
+    echo "cloud_config_state=$(cloud_config_state)"
+    echo "listen_tcp=$lt"
+    # x0ne-infer's own packets the output chain refused (its calls go through the egress process): a new one prints a
+    # new block. "absent" as on the report's egress line.
+    n=$(egress_refused); echo "egress_infer_refused=${n:-absent}"
+    echo "failed_units=$(failed_units | tr '\n' ' ')"
+    # A virtio device the host plugs after boot changes the block: its line says whether a driver took it.
+    echo "virtio=$(virtio_facts)"
+    [ -z "$load" ] || echo "$load"
+  )
+  h=$(printf '%s' "$b" | sha256sum | cut -c1-64)
+  [ "$(cat "$d/last" 2>/dev/null)" = "$h" ] && return 0
+  printf '%s\n' "$h" > "$d/last"
+  printf 'x0ne-cvm-status: begin uptime_s=%s\n' "$(cut -d. -f1 /proc/uptime)"
+  printf '%s\n' "$b" | sed 's/^/x0ne-cvm-status: /'
+  printf 'x0ne-cvm-status: end\n'
+}
+if [ "${1:-}" = status ]; then status; exit 0; fi
+R begin
+R "cmdline=$(tr -d '\n' </proc/cmdline)"
+# The UEFI variable SystemdOptions, closed by the command line (SYSTEMD_EFI_OPTIONS=, systemd.setenv=): seen, not read.
+# PID 1's environment and /run/credentials are not readable from this sandbox (2026-10-31; systemd hides the credentials
+# tree from a sandboxed unit without a store, src/core/namespace.c); the console carries systemd's notice of the import.
+so=/sys/firmware/efi/efivars/SystemdOptions-8cf2644b-4b0b-428f-9387-6d876050dc67
+R "efi_options=var:$([ -e "$so" ] && echo present || echo absent) manager_env:$(systemctl show-environment 2>/dev/null | grep -q '^SYSTEMD_EFI_OPTIONS=' && echo set || echo unset) default_standard_output:$(systemctl show -p DefaultStandardOutput --value 2>/dev/null)"
+R "root=$(findmnt -no SOURCE,FSTYPE,OPTIONS / | tr -s ' ')"
+for d in /sys/block/dm-*; do [ -e "$d/dm/uuid" ] && R "dm=$(basename "$d") name=$(cat "$d/dm/name") uuid=$(cat "$d/dm/uuid")"; done
+R "mounts=$(grep -E ' (/|/sysroot|/run/x0ne/models) ' /proc/mounts | awk '{print $2"="$3}' | tr '\n' ' ')"
+absent=""; for p in openssh-server openssh-client google-guest-agent google-compute-engine cloud-init dkms linux-headers-amd64 gcc g++; do
+  if dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null | grep -q '^installed$'; then absent+="$p:INSTALLED "; else absent+="$p:absent "; fi
+done
+R "packages=$absent"
+R "listen_tcp=$(listen_tcp)"
+R "udp=$(awk 'NR>1 {split($2,a,":"); print a[1]":"a[2]}' /proc/net/udp /proc/net/udp6 2>/dev/null | tr '\n' ' ')"
+R "nft_input=$(nft list chain inet filter input 2>/dev/null | grep -c 'tcp dport 443 accept')"
+# The prerouting chain's drop of IPv4 packets with options (1 rule) and the hook it sits on, as nft prints them.
+R "nft_ip_options=$(nft list chain inet filter prerouting 2>/dev/null | grep -c 'ip hdrlength != 5 counter packets [0-9]* bytes [0-9]* drop') $(nft list chain inet filter prerouting 2>/dev/null | grep -o 'hook prerouting priority [^;]*')"
+# The output chain's policy and its counter of x0ne-infer's refused packets ("absent": no such chain or rule, or nft
+# could not list it), whether x0ne-infer's unit requires nftables.service (1) or not (0), and the binds its unit
+# allows, as systemd resolved them.
+op=$(nft list chain inet filter output 2>/dev/null | sed -n 's/.*hook output priority [^;]*; policy \([a-z]*\);.*/\1/p')
+on=$(egress_refused)
+rq=0; case " $(systemctl show -p Requires --value x0ne-infer.service 2>/dev/null) " in *" nftables.service "*) rq=1 ;; esac
+R "egress=policy:${op:-absent} infer_refused:${on:-absent} infer_requires_nft:$rq bind:$(systemctl show -p SocketBindAllow --value x0ne-infer.service 2>/dev/null | tr ' ' ',')"
+if [ -f /run/x0ne/config.json ]; then
+  R "config_bytes=$(stat -c %s /run/x0ne/config.json) config_sha256=$(sha256sum /run/x0ne/config.json | cut -c1-64) config_mode=$(stat -c '%a %U:%G' /run/x0ne/config.json)"
+else R "config=absent"; fi
+# The NRAS key x0ne-cloud-config wrote for the egress process: its mode, owner and file system, never its bytes, size
+# or hash.
+if [ -e /run/x0ne-egress/nras-key ]; then R "nras_key=$(stat -c '%a %U:%G' /run/x0ne-egress/nras-key) $(stat -f -c %T /run/x0ne-egress/nras-key)"
+else R "nras_key=absent"; fi
+R "cloud_config=$(systemctl show -p Result,ExecMainStatus --value x0ne-cloud-config.service | tr '\n' ' ')"
+R "cloud_config_state=$(cloud_config_state)"
+R "infer=$(systemctl show -p ActiveState,Result,ExecMainStatus,NRestarts --value x0ne-infer.service | tr '\n' ' ')"
+R "infer_exit=$(unit_facts x0ne-infer.service ExecMainCode,ExecMainStatus)"
+R "nvidia=$(head -1 /proc/driver/nvidia/version 2>/dev/null) modules=$(lsmod | awk '/^nvidia/{printf "%s ",$1}')"
+# The lock of x0ne-cvm-modules-lock.service and the MPTCP switch as the running kernel has them, the virtio_net
+# guard's two readings and its verdict on this machine (detect=<answer>/<exit status>,flag=<tdx_guest>,verdict=<load or
+# refuse>; nothing loaded), the virtio devices, drivers and virtiofs (virtio_facts), and the modules loaded
+# (/proc/modules): their names are the image's own list (cvm/mkosi.conf), public.
+R "kernel_hardening=modules_disabled:$(cat /proc/sys/kernel/modules_disabled 2>/dev/null) mptcp_enabled:$(cat /proc/sys/net/mptcp/enabled 2>/dev/null) virtio_net_guard:$(/usr/lib/x0ne/virtio-net-guard --decide 2>/dev/null | tr ' ' ',') $(virtio_facts) modules:$(cut -d' ' -f1 /proc/modules 2>/dev/null | LC_ALL=C sort | tr '\n' ',' | sed 's/,$//')"
+R "nvidia_nodes=$(stat -c '%n:%a:%U:%G' /dev/nvidia* /dev/nvidia-caps /dev/nvidia-caps/* 2>/dev/null | tr '\n' ' ')"
+R "detect_cvm=$(systemd-detect-virt --cvm 2>/dev/null || true)"
+for u in x0ne-tsm-report x0ne-ccel x0ne-nvidia-nodes x0ne-gpu-ready x0ne-cvm-modules-lock x0ne-fetch; do
+  R "unit_$u=$(systemctl show -p ConditionResult,ActiveState,Result --value "$u.service" | tr '\n' ' ' | sed 's/ $//')"
+done
+for u in x0ne-gpu-ready x0ne-ccel x0ne-infer; do seccomp "$u"; done
+u=$(systemctl show -p User --value x0ne-infer.service); id=$(id -u "$u" 2>/dev/null || echo none)
+R "infer_user=$u $([ "$id" != none ] && [ "$id" -gt 0 ] && echo 'uid>0' || echo "uid=$id")"
+R "persistenced=$(systemctl show -p ActiveState,Result --value nvidia-persistenced.service | tr '\n' ' ')"
+R "tpm=$([ -c /dev/tpm0 ] && echo present || echo absent) ccel=$([ -e /sys/firmware/acpi/tables/data/CCEL ] && echo present || echo absent)"
+R "ccel_mode=$(stat -c '%a %U:%G' /sys/firmware/acpi/tables/data/CCEL 2>/dev/null || echo absent)"
+for n in 4 7 11; do R "pcr${n}_sha384=$(cat /sys/class/tpm/tpm0/pcr-sha384/$n 2>/dev/null)"; done
+log=/sys/kernel/security/tpm0/binary_bios_measurements
+if [ -r "$log" ]; then
+  R "eventlog_bytes=$(wc -c < "$log")"
+  echo "x0ne-cvm-eventlog-begin"; base64 -w 76 "$log"; echo "x0ne-cvm-eventlog-end"
+else R "eventlog=absent"; fi
+R "mem_available_kb=$(awk '/MemAvailable/{print $2}' /proc/meminfo) swap_total_kb=$(awk '/SwapTotal/{print $2}' /proc/meminfo)"
+# usr/lib/sysctl.d/90-x0ne-console.conf as the running kernel has it: no line when a process faults.
+R "kernel_console=exception_trace:$(cat /proc/sys/debug/exception-trace 2>/dev/null) print_fatal_signals:$(cat /proc/sys/kernel/print-fatal-signals 2>/dev/null) printk:$(tr -s '\t ' ' ' < /proc/sys/kernel/printk 2>/dev/null)"
+failed=$(failed_units)
+R "failed_units=$(echo $failed | tr '\n' ' ')"
+for u in $failed; do R "failed_detail=$u $(unit_facts "$u" Result,ExecMainCode,ExecMainStatus,NRestarts)"; done
+R end
+exit 0

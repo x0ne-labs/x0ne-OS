@@ -1,0 +1,12 @@
+# boot-report runs once, 5 s after boot: on the GCE TD of 2026-10-17 it printed x0ne-infer "active"
+# just before its exit 64. Every 30 s, a status block on the console when the state changed.
+[Unit]
+Description=x0ne CVM status on the serial console, every 30 s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

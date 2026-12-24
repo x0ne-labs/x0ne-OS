@@ -1,0 +1,11 @@
+# Rust build image of the Engine packages (make pkg-engine, make reference-verify) and of the git export of
+# make pkg-infer-cuda (RUSTIMG, tests/pins.sh): the pinned Rust 1.98.1 toolchain image of the Engine's own
+# Containerfile and containers/Containerfile.cuda-build, with git for the export, a C and C++ toolchain for
+# the crates that compile C (ring), pkg-config and the OpenSSL headers. Build only: nothing of it ships.
+# Bookworm packages from the Debian mirror, as containers/Containerfile.build: the base digest fixes the toolchain,
+# not the apt state.
+FROM docker.io/library/rust:1.98.1-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730
+RUN apt-get update \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates git g++ pkg-config libssl-dev \
+ && rm -rf /var/lib/apt/lists/*

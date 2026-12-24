@@ -1,0 +1,61 @@
+{
+ "schema": "x0ne-engine/reference/v1",
+ "provider": "gcp",
+ "tee": "intel-tdx",
+ "image": {
+  "name": "x0ne-cvm",
+  "version": "0.1.0",
+  "gcp_image": "x0ne-cvm-0-1-0",
+  "disk_tar_sha256": "986e17adaafc6a90154fa5c881cf27ffd3e17c5cc77875d9985ec5f81ac3fe13",
+  "source": {
+   "x0ne_os": "feb968447a4a3cfb829fd2974c0b9aa7f63028ec+run1014-test-unit",
+   "engine": "098bbd8bdca7795708383ef5c955e2a75ebce33a",
+   "debian_snapshot": "20261010T000000Z"
+  }
+ },
+ "mrtd": {
+  "policy": "gce-launch-endorsement",
+  "root_spki_sha256": "910dcbe4b31f3d98d5179dca3b988611bb4b0cf9bc9e0ae8f23e411719544f1c",
+  "ram_gib": {
+   "a3-highgpu-1g": 0
+  }
+ },
+ "rtmr0": {
+  "policy": "report",
+  "known": {
+   "a3-highgpu-1g": []
+  }
+ },
+ "rtmr1": {
+  "policy": "eventlog",
+  "boot_applications_sha384": [
+   "c48252ef8409c60355efd0e2944d8dcc52c5f1154ddf2ea3c4bb4d912ad6f7e52d416e3d8b0a710e426427192d77d720",
+   "e2fcf71aff0aa2e1127cfb674b122f37c0213ae6bf4ee3d9c5bd2eeada1140e7e941ea63140fd75d231d3bf07e47bc22"
+  ]
+ },
+ "rtmr2": {
+  "policy": "eventlog",
+  "events_sha384": {
+   ".linux": "5a5e7526e82b197145a0320b07cdc4c3bd08f787fb4c35e03b63c5f4578c5623cbf19a4b1b7c119b8387a348488826d4",
+   ".osrel": "7de85bf63dc6a0f177644565070f82fcdebe4ef143df38e4601035856334aef235147b00d4623c583bfc023e0ed9a53d",
+   ".cmdline": "bf3649a93a8eda386b296965db9be64a483b366a1267c2700aa2c23ff1097d07baeb7e44a86a902165aeb9c05a250387",
+   ".initrd": "338bb7219f80b52016270d5735c1cbd69a78d038dcef9721ed8e311089ec6b1a810d26c02eea6d3e4f5af9f1726c4524",
+   ".uname": "67722e2cbff96a84f884882f24f79eb5ea773d8c0cb1464cf6e80749cebef872ba8145612df7d28720b1f2bf5cb6445e",
+   ".sbat": "054191c566aee049752ee67c7622bcc835369c18b3a2387a2c4aa043bf189417d25391a5ac239878b4b1b05ed7d18437",
+   "name:.linux": "2fdc8531577607d99031d70fb3063e9e4aecf50a7eaa9c2b0bcda5c5a6e111302996c138465920cadea4416d36089651",
+   "name:.osrel": "1d6077a2797911c374edbc610fa01e184a1e8e4492ff35a1e355efeaf330e7c8cb03492dac7ee13d3efa6f099e0bbc81",
+   "name:.cmdline": "93c4536618d5be4a74e2cb9caa0a4d8975ce70dc9efe0c53aa4cedbcda9d02f60c8a68fd01f960b876f9dd31818a6f41",
+   "name:.initrd": "1bcd2ed729fb9dc7b1a168ab4a6e2e04b66d7405ea2622d666780ec9f1eceb031010f0bdf37c46ab34e6a7201b73d5ae",
+   "name:.uname": "16b48d924b98bdfe9d5c97983801443e5371dae2de1a9911636b417b1b14a7d54d9c648a8c64510c3dbd5d6060387171",
+   "name:.sbat": "52a957bc706ceae8f202046a07342684b10ce67c73756def7713fe1246935abe07f7043f6b76d78e1e05772aaa46c56c",
+   "tag:LoadOptions": "69d4c3f7b1963f5c49997c1fe26e610264aaa787fe8011ebff110f2c93fd884d457cf13310b279238ebe91b7860765ea",
+   "tag:Linux initrd": "4597b90bc2bbbc4db55e0ef3f63730be1460812d8753475820dae29a39a66f199cebef5cf334089e760c4614cfa8cb12"
+  }
+ },
+ "rtmr3": {
+  "policy": "zero"
+ },
+ "td_attributes": {
+  "debug": false
+ }
+}

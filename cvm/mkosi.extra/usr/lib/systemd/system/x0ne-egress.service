@@ -1,0 +1,59 @@
+# Started by x0ne-egress.socket on its first connection, never enabled: no [Install] section.
+[Unit]
+Description=x0ne egress process, attestation calls to NVIDIA and Intel
+# Its listening socket, and the output chain: this account and the model download's are the only ones it lets reach
+# public port 443.
+Requires=x0ne-egress.socket nftables.service
+After=x0ne-egress.socket nftables.service x0ne-cloud-config.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=x0ne-egress
+Group=x0ne-egress
+# The NRAS key file option, when the metadata attribute x0ne-nras-key is set: x0ne-cloud-config writes this file (root's,
+# 0600; the key beside it, /run/x0ne-egress/nras-key, 0640 root:x0ne-egress). Without the file the variable stays empty
+# and the egress process gets no option.
+Environment=X0NE_NRAS_ARGS=
+EnvironmentFile=-/run/x0ne-egress/nras-args.env
+ExecStart=/usr/bin/x0ne-infer egress $X0NE_NRAS_ARGS
+# Exits systemd does not restart on (Engine x0ne-infer egress): 2 the command line, 101 the key file refused (a panic
+# exits 101 too), 105 no listening socket from systemd. The socket does: a connection, one still waiting or a later
+# one, starts the process again, and five starts within 10 s (systemd's default start limit) fail the socket, which
+# then refuses every connection. A server error (106) is restarted.
+Restart=on-failure
+RestartSec=10s
+RestartPreventExitStatus=2 101 105
+# Sandbox (docs/hardening.md, "Service sandboxes"): x0ne-infer's, without its devices, its quote, its model store, or
+# port 443: no capability at all, no bound port (the socket is systemd's), and no D-Bus.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there.
+# The model store's mode (2770 root:x0ne-infer) keeps this account out of it.
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+# No device: a /dev of API pseudo devices only.
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SocketBindDeny=any
+InaccessiblePaths=-/run/dbus
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# x0ne-infer's filter, memfd_secret included: the same binary.
+SystemCallFilter=@system-service memfd_secret
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+UMask=0077

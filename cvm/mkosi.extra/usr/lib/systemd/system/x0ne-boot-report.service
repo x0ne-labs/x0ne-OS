@@ -1,0 +1,54 @@
+[Unit]
+Description=x0ne CVM boot report on the serial console (public facts only)
+# After what x0ne-infer waits for, the model download excepted: not after multi-user.target nor x0ne-infer, whose
+# starts wait for x0ne-fetch, a download of minutes, or of no end while it fails and is retried (RestartMode=direct
+# keeps its start job). The download's state and x0ne-infer's are on the status blocks (x0ne-cvm-status.timer). Off a
+# TD the download is skipped and x0ne-infer starts with this unit: the 5 s pause below lets an early exit show.
+After=x0ne-cvm-modules-lock.service x0ne-cloud-config.service nftables.service network-online.target
+After=nvidia-persistenced.service x0ne-tsm-report.service x0ne-ccel.service x0ne-nvidia-nodes.service x0ne-gpu-ready.service
+
+[Service]
+Type=oneshot
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/lib/x0ne/boot-report
+# Raw lines on the console: journald's forwarding prefixes a timestamp and the unit name.
+StandardOutput=tty
+TTYPath=/dev/console
+StandardError=journal+console
+# Sandbox (docs/hardening.md, "Service sandboxes"). Root: the TPM event log and PCRs under /sys
+# are readable by root only.
+NoNewPrivileges=yes
+# nft list chain (CAP_NET_ADMIN).
+CapabilityBoundingSet=CAP_NET_ADMIN
+ProtectSystem=strict
+# /run read-only, as in x0ne-infer.service (ProtectSystem=strict alone leaves it writable): it writes nothing there
+# (it reads x0ne-cloud-config's state and config, and stats the NRAS key).
+ReadOnlyPaths=/run
+ProtectHome=yes
+PrivateTmp=yes
+# PrivateDevices=yes keeps API pseudo devices only (systemd.exec(5)): /dev/console, the report's
+# output, would be gone.
+DevicePolicy=closed
+DeviceAllow=/dev/console rw
+IPAddressDeny=any
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# D-Bus (AF_UNIX); nft (AF_NETLINK).
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
